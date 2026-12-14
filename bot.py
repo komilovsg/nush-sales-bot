@@ -23,7 +23,9 @@ TZ = ZoneInfo(os.getenv("TZ_NAME", "Asia/Dushanbe"))
 REPORT_DAY = int(os.getenv("REPORT_DAY", "1"))  # 0=вс, 1=пн ... 6=сб
 REPORT_HOUR = int(os.getenv("REPORT_HOUR", "10"))
 DB = os.getenv("DB_PATH", "orders.db")
-OWNER_USERNAME = os.getenv("OWNER_USERNAME", "").lstrip("@").lower()  # кому слать копии базы
+# владельцы через запятую: первая — Нуш (ей идут копии базы), дальше — кто поддерживает бота
+OWNERS = [x.strip().lstrip("@").lower() for x in os.getenv("OWNER_USERNAME", "").split(",") if x.strip()]
+OWNER_USERNAME = OWNERS[0] if OWNERS else ""
 AI_MODEL = os.getenv("AI_MODEL", "gemini-2.5-flash-lite")  # бесплатный тариф Google AI Studio
 
 MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
@@ -60,7 +62,7 @@ def month_key(dt=None):
 
 
 def is_owner(user):
-    return bool(OWNER_USERNAME) and (user.username or "").lower() == OWNER_USERNAME
+    return (user.username or "").lower() in OWNERS
 
 
 _ok_chats, _bad_chats = set(), set()
@@ -69,12 +71,12 @@ _ok_chats, _bad_chats = set(), set()
 async def guard(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """Бот работает только в группах, где владелица — админ. Чужие группы — выходим."""
     chat = update.effective_chat
-    if not OWNER_USERNAME or not chat or chat.type == "private" or chat.id in _ok_chats:
+    if not OWNERS or not chat or chat.type == "private" or chat.id in _ok_chats:
         return
     if chat.id not in _bad_chats:
         try:
             admins = await ctx.bot.get_chat_administrators(chat.id)
-            if any((a.user.username or "").lower() == OWNER_USERNAME for a in admins):
+            if any((a.user.username or "").lower() in OWNERS for a in admins):
                 _ok_chats.add(chat.id)
                 return
         except Exception:
@@ -253,7 +255,7 @@ async def cmd_setkey(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.delete()
         return await ctx.bot.send_message(update.effective_chat.id, "Ключ вводите только в личке с ботом!")
     if not is_owner(update.effective_user):
-        return await update.message.reply_text("Ключ может ввести только Нуш")
+        return await update.message.reply_text("Ключ может ввести только владелец бота")
     if not ctx.args:
         return await update.message.reply_text("Пример: /setkey AIza...\nОтключить ИИ: /setkey off")
     if ctx.args[0] == "off":
@@ -335,7 +337,7 @@ async def set_menu(app):
         BotCommand("knopki", "кнопки: продажа, отчёт, отмена"),
         BotCommand("otchet", "отчёт за месяц"),
         BotCommand("otmena", "отменить мою последнюю продажу"),
-        BotCommand("backup", "копия базы Нуш (только Нуш)"),
+        BotCommand("backup", "копия базы Нуш (только владельцы)"),
         BotCommand("help", "как пользоваться"),
     ])
 
@@ -376,7 +378,7 @@ async def send_backup(bot, chat_id):
 
 async def cmd_backup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not is_owner(update.effective_user):
-        return await update.message.reply_text("Копию базы может запросить только Нуш")
+        return await update.message.reply_text("Копию базы может запросить только владелец бота")
     try:
         await send_backup(ctx.bot, update.effective_chat.id)
         await update.message.reply_text("💾 Копия базы отправлена Нуш в личку")
