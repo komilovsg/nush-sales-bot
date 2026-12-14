@@ -8,7 +8,7 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup, Update
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.ext import Application, ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, TypeHandler, ContextTypes, MessageHandler, filters
 
 # .env рядом с bot.py (BOT_TOKEN=...), без лишних библиотек
 _env = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
@@ -57,6 +57,35 @@ def now():
 
 def month_key(dt=None):
     return (dt or now()).strftime("%Y-%m")
+
+
+def is_owner(user):
+    return bool(OWNER_USERNAME) and (user.username or "").lower() == OWNER_USERNAME
+
+
+_ok_chats, _bad_chats = set(), set()
+
+
+async def guard(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Бот работает только в группах, где владелица — админ. Чужие группы — выходим."""
+    chat = update.effective_chat
+    if not OWNER_USERNAME or not chat or chat.type == "private" or chat.id in _ok_chats:
+        return
+    if chat.id not in _bad_chats:
+        try:
+            admins = await ctx.bot.get_chat_administrators(chat.id)
+            if any((a.user.username or "").lower() == OWNER_USERNAME for a in admins):
+                _ok_chats.add(chat.id)
+                return
+        except Exception:
+            pass  # не смогли проверить — считаем группу чужой
+        _bad_chats.add(chat.id)
+        try:
+            await ctx.bot.send_message(chat.id, "Этот бот работает только в группе Нуш. Выхожу 👋")
+            await ctx.bot.leave_chat(chat.id)
+        except Exception:
+            pass
+    raise ApplicationHandlerStop
 
 
 def get_setting(key):
@@ -219,20 +248,12 @@ async def cmd_undo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_setkey(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    """Только в личке с ботом и только админ одной из групп бота."""
+    """Только в личке с ботом и только владелица (OWNER_USERNAME)."""
     if update.effective_chat.type != "private":
         await update.message.delete()
         return await ctx.bot.send_message(update.effective_chat.id, "Ключ вводите только в личке с ботом!")
-    uid = update.effective_user.id
-    allowed = str(uid) == get_setting("owner_id")  # Нуш может всегда
-    for (chat_id,) in db.execute("SELECT chat_id FROM chats").fetchall():
-        try:
-            m = await ctx.bot.get_chat_member(chat_id, uid)
-            allowed |= m.status in ("creator", "administrator")
-        except Exception:
-            pass
-    if not allowed:
-        return await update.message.reply_text("Ключ может ввести только админ группы")
+    if not is_owner(update.effective_user):
+        return await update.message.reply_text("Ключ может ввести только Нуш")
     if not ctx.args:
         return await update.message.reply_text("Пример: /setkey AIza...\nОтключить ИИ: /setkey off")
     if ctx.args[0] == "off":
@@ -260,7 +281,7 @@ async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "Отметьте меня @ с вопросом — отвечу (с ИИ — своими словами, без — пришлю отчёт).\n\n"
         "/knopki — кнопки «➕ Продажа», «📊 Отчёт», «↩️ Отмена» над полем ввода\n"
         "/otchet — отчёт сейчас\n/otmena — отменить свою последнюю продажу\n"
-        f"/setkey — ключ ИИ (в личке, админ). ИИ сейчас {ai}.\n\n"
+        f"/setkey — ключ ИИ (в личке, только Нуш). ИИ сейчас {ai}.\n\n"
         "Отчёт приходит сам раз в неделю.")
 
 
@@ -314,7 +335,7 @@ async def set_menu(app):
         BotCommand("knopki", "кнопки: продажа, отчёт, отмена"),
         BotCommand("otchet", "отчёт за месяц"),
         BotCommand("otmena", "отменить мою последнюю продажу"),
-        BotCommand("backup", "копия базы владельцу"),
+        BotCommand("backup", "копия базы Нуш (только Нуш)"),
         BotCommand("help", "как пользоваться"),
     ])
 
@@ -343,8 +364,9 @@ async def month_end(ctx: ContextTypes.DEFAULT_TYPE):
 async def send_backup(bot, chat_id):
     """Копия базы владельцу группы в личку (там же ключ ИИ — в группу не шлём).
     Работает, если владелец хоть раз написал боту /start в личке."""
-    owner = get_setting("owner_id") or next(
-        a.user.id for a in await bot.get_chat_administrators(chat_id) if a.status == "creator")
+    owner = get_setting("owner_id")
+    if not owner:
+        raise RuntimeError("owner has not sent /start")
     db.commit()
     with open(DB, "rb") as f:
         await bot.send_document(owner, f, filename=f"orders_{month_key()}.db",
@@ -353,16 +375,19 @@ async def send_backup(bot, chat_id):
 
 
 async def cmd_backup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(update.effective_user):
+        return await update.message.reply_text("Копию базы может запросить только Нуш")
     try:
         await send_backup(ctx.bot, update.effective_chat.id)
-        await update.message.reply_text("💾 Копия базы отправлена владельцу группы в личку")
+        await update.message.reply_text("💾 Копия базы отправлена Нуш в личку")
     except Exception:
-        await update.message.reply_text("Не смог отправить. Владелец группы, напишите мне /start в личку.")
+        await update.message.reply_text("Не смог отправить. Нуш, напишите мне /start в личку.")
 
 
 def main():
     asyncio.set_event_loop(asyncio.new_event_loop())  # Python 3.14+ сам loop не создаёт
     app = Application.builder().token(TOKEN).post_init(set_menu).build()
+    app.add_handler(TypeHandler(Update, guard), group=-1)
     app.add_handler(CommandHandler(["start", "help"], cmd_help))
     app.add_handler(CommandHandler(["otchet", "report"], cmd_report))
     app.add_handler(CommandHandler("otmena", cmd_undo))
