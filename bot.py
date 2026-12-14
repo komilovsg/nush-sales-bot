@@ -7,7 +7,7 @@ import urllib.request
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup, Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 # .env рядом с bot.py (BOT_TOKEN=...), без лишних библиотек
@@ -153,6 +153,16 @@ async def on_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     db.execute("INSERT OR IGNORE INTO chats VALUES (?)", (chat_id,))
     db.commit()
 
+    if text == BTN_SALE:
+        db.execute("INSERT INTO sales VALUES (?,?,?,?,?,?,?)",
+                   (chat_id, u.id, u.first_name, 1, None, now().isoformat(), msg.message_id))
+        db.commit()
+        return await msg.set_reaction("👍")
+    if text == BTN_REPORT:
+        return await msg.reply_text(build_report(chat_id))
+    if text == BTN_UNDO:
+        return await cmd_undo(update, ctx)
+
     me = ctx.bot.username
     replied_to_bot = msg.reply_to_message and msg.reply_to_message.from_user.id == ctx.bot.id
     if f"@{me}" in text or replied_to_bot:
@@ -229,7 +239,7 @@ async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "• «план 75» — ваш план на месяц\n"
         "• «продала», «продано 3», «#78 продала платье» — засчитаю продажу 👍\n\n"
         "Отметьте меня @ с вопросом — отвечу (с ИИ — своими словами, без — пришлю отчёт).\n\n"
-        "/knopki — кнопки «➕ Продажа», «📊 Отчёт» (закреплю в группе)\n"
+        "/knopki — кнопки «➕ Продажа», «📊 Отчёт», «↩️ Отмена» над полем ввода\n"
         "/otchet — отчёт сейчас\n/otmena — отменить свою последнюю продажу\n"
         f"/setkey — ключ ИИ (в личке, админ). ИИ сейчас {ai}.\n\n"
         "Отчёт приходит сам раз в неделю.")
@@ -242,7 +252,14 @@ BUTTONS = InlineKeyboardMarkup([
 ])
 
 
+BTN_SALE, BTN_REPORT, BTN_UNDO = "➕ Продажа", "📊 Отчёт", "↩️ Отмена"
+KEYBOARD = ReplyKeyboardMarkup([[KeyboardButton(BTN_SALE), KeyboardButton(BTN_REPORT), KeyboardButton(BTN_UNDO)]],
+                               resize_keyboard=True, is_persistent=True)
+
+
 async def cmd_buttons(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("⌨️ Кнопки включены — они теперь всегда над полем ввода.",
+                                    reply_markup=KEYBOARD)
     m = await update.message.reply_text("Быстрые кнопки 👇 Продажа засчитывается тому, кто нажал.",
                                         reply_markup=BUTTONS)
     try:
