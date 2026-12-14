@@ -23,6 +23,7 @@ TZ = ZoneInfo(os.getenv("TZ_NAME", "Asia/Dushanbe"))
 REPORT_DAY = int(os.getenv("REPORT_DAY", "1"))  # 0=вс, 1=пн ... 6=сб
 REPORT_HOUR = int(os.getenv("REPORT_HOUR", "10"))
 DB = os.getenv("DB_PATH", "orders.db")
+OWNER_USERNAME = os.getenv("OWNER_USERNAME", "").lstrip("@").lower()  # кому слать копии базы
 AI_MODEL = os.getenv("AI_MODEL", "gemini-2.5-flash-lite")  # бесплатный тариф Google AI Studio
 
 MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
@@ -223,7 +224,7 @@ async def cmd_setkey(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.delete()
         return await ctx.bot.send_message(update.effective_chat.id, "Ключ вводите только в личке с ботом!")
     uid = update.effective_user.id
-    allowed = False
+    allowed = str(uid) == get_setting("owner_id")  # Нуш может всегда
     for (chat_id,) in db.execute("SELECT chat_id FROM chats").fetchall():
         try:
             m = await ctx.bot.get_chat_member(chat_id, uid)
@@ -245,6 +246,12 @@ async def cmd_setkey(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    u = update.effective_user
+    if (update.effective_chat.type == "private" and OWNER_USERNAME
+            and (u.username or "").lower() == OWNER_USERNAME):
+        db.execute("INSERT OR REPLACE INTO settings VALUES ('owner_id', ?)", (str(u.id),))
+        db.commit()
+        await update.message.reply_text("👋 Нуш, запомнила вас: сюда буду присылать копию базы каждую неделю.")
     ai = "включён" if get_setting("gemini_key") else "выключен"
     await update.message.reply_text(
         "Пишите в группу как обычно:\n"
@@ -336,7 +343,8 @@ async def month_end(ctx: ContextTypes.DEFAULT_TYPE):
 async def send_backup(bot, chat_id):
     """Копия базы владельцу группы в личку (там же ключ ИИ — в группу не шлём).
     Работает, если владелец хоть раз написал боту /start в личке."""
-    owner = next(a.user.id for a in await bot.get_chat_administrators(chat_id) if a.status == "creator")
+    owner = get_setting("owner_id") or next(
+        a.user.id for a in await bot.get_chat_administrators(chat_id) if a.status == "creator")
     db.commit()
     with open(DB, "rb") as f:
         await bot.send_document(owner, f, filename=f"orders_{month_key()}.db",

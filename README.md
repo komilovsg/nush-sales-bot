@@ -67,6 +67,7 @@ python bot.py
 | `TZ_NAME` | `Asia/Dushanbe` | часовой пояс |
 | `REPORT_DAY` | `1` | день отчёта: 0=вс, 1=пн … 6=сб |
 | `REPORT_HOUR` | `10` | час отчёта |
+| `OWNER_USERNAME` | — | @username владелицы: ей идут копии базы, она может ставить ключ ИИ (после /start в личке) |
 | `AI_MODEL` | `gemini-2.5-flash-lite` | модель Gemini (бесплатная; можно `gemini-2.5-flash`) |
 
 ## Хостинг (бесплатно, без карты) — FadeHost
