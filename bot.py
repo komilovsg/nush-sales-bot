@@ -35,6 +35,8 @@ PLAN_RE = re.compile(r"\bплан\b(?:\s+на\s+[а-яё]+)?\s*[:\-—]?\s*(\d{1
 SALE_RE = re.compile(r"(прода(л|ла|но|ли|жа|ём|ем)|оформ\w*\s+заказ|\+\s*\d+\s*заказ)", re.I)
 COUNT_RE = re.compile(r"(?:прода\w*|\+)\s*(\d{1,3})\b|\b(\d{1,3})\s*(?:шт|заказ)", re.I)
 NUM_RE = re.compile(r"#(\d+)")
+# карточка заказа: «#49» + сумма/адрес/доставка/телефон
+ORDER_CARD_RE = re.compile(r"(сумм|адрес|достав|телефон|сомон|смн|оплат|заказ)", re.I)
 MAX_QTY = int(os.getenv("MAX_QTY", "20"))
 NOT_SALE_RE = re.compile(r"\b(не\s+прода|отмен|возврат)", re.I)
 
@@ -65,6 +67,9 @@ def parse_rules(text):
     """Возвращает ('plan', n) | ('sale', qty, num) | None. Чистые правила, без ИИ."""
     if m := PLAN_RE.search(text):
         return ("plan", int(m.group(1)))
+    n = NUM_RE.search(text)
+    if n and ORDER_CARD_RE.search(text) and not NOT_SALE_RE.search(text):
+        return ("sale", 1, int(n.group(1)))  # одна карточка = один заказ
     if SALE_RE.search(text) and not NOT_SALE_RE.search(text):
         c = COUNT_RE.search(text)
         qty = int(c.group(1) or c.group(2)) if c else 1
