@@ -30,11 +30,12 @@ MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май"
 
 # --- правила (без ИИ) ---
 # "план 150", "план на январь 150 заказов"
-PLAN_RE = re.compile(r"\bплан\w*\b\D{0,30}?(\d{1,5})", re.I)
+PLAN_RE = re.compile(r"\bплан\b(?:\s+на\s+[а-яё]+)?\s*[:\-—]?\s*(\d{1,5})", re.I)
 # "продала", "продано 3", "продал 2 шт", "продажа", "+1 заказ", "оформила заказ"
 SALE_RE = re.compile(r"(прода(л|ла|но|ли|жа|ём|ем)|оформ\w*\s+заказ|\+\s*\d+\s*заказ)", re.I)
 COUNT_RE = re.compile(r"(?:прода\w*|\+)\s*(\d{1,3})\b|\b(\d{1,3})\s*(?:шт|заказ)", re.I)
 NUM_RE = re.compile(r"#(\d+)")
+MAX_QTY = int(os.getenv("MAX_QTY", "20"))
 NOT_SALE_RE = re.compile(r"\b(не\s+прода|отмен|возврат)", re.I)
 
 db = sqlite3.connect(DB, check_same_thread=False)
@@ -67,6 +68,8 @@ def parse_rules(text):
     if SALE_RE.search(text) and not NOT_SALE_RE.search(text):
         c = COUNT_RE.search(text)
         qty = int(c.group(1) or c.group(2)) if c else 1
+        if qty > MAX_QTY or re.search(r"\d\s*(сом|смн|руб|\$|tjs|usd)", text, re.I):
+            qty = 1  # «продала 500 сомони» — это цена, а не 500 заказов
         n = NUM_RE.search(text)
         return ("sale", max(qty, 1), int(n.group(1)) if n else None)
     return None
@@ -109,11 +112,14 @@ def parse_ai(text):
     return None
 
 
-def build_report(chat_id, week_start=None):
-    mk = month_key()
+def build_report(chat_id, month_start_dt=None):
+    """Отчёт за месяц. По умолчанию — текущий; month_start_dt — начало другого (прошлого) месяца."""
+    start_dt = month_start_dt or now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    end_dt = (start_dt + timedelta(days=32)).replace(day=1)
+    mk = month_key(start_dt)
     m = int(mk[5:])
-    month_start = now().replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
-    week_start = (week_start or now() - timedelta(days=7)).isoformat()
+    month_start, month_end = start_dt.isoformat(), end_dt.isoformat()
+    week_start = (min(now(), end_dt) - timedelta(days=7)).isoformat()
 
     users = {}
     for uid, name, plan in db.execute(
@@ -121,7 +127,8 @@ def build_report(chat_id, week_start=None):
         users[uid] = {"name": name, "plan": plan, "month": 0, "week": 0}
     for uid, name, month_qty, week_qty in db.execute(
             "SELECT user_id, name, SUM(qty), SUM(CASE WHEN ts>=? THEN qty ELSE 0 END) "
-            "FROM sales WHERE chat_id=? AND ts>=? GROUP BY user_id", (week_start, chat_id, month_start)):
+            "FROM sales WHERE chat_id=? AND ts>=? AND ts<? GROUP BY user_id",
+            (week_start, chat_id, month_start, month_end)):
         u = users.setdefault(uid, {"name": name, "plan": None})
         u.update(month=month_qty, week=week_qty)
 
@@ -309,6 +316,18 @@ async def weekly(ctx: ContextTypes.DEFAULT_TYPE):
             print("send error", chat_id, type(e).__name__)
 
 
+async def month_end(ctx: ContextTypes.DEFAULT_TYPE):
+    """1-го числа: финальный итог прошлого месяца, чтобы цифры не потерялись при обнулении."""
+    if now().day != 1:
+        return
+    prev = (now().replace(day=1) - timedelta(days=1)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    for (chat_id,) in db.execute("SELECT chat_id FROM chats").fetchall():
+        try:
+            await ctx.bot.send_message(chat_id, "🏁 Итог месяца\n\n" + build_report(chat_id, prev))
+        except Exception as e:
+            print("send error", chat_id, type(e).__name__)
+
+
 async def send_backup(bot, chat_id):
     """Копия базы владельцу группы в личку (там же ключ ИИ — в группу не шлём).
     Работает, если владелец хоть раз написал боту /start в личке."""
@@ -341,6 +360,7 @@ def main():
     app.add_handler(MessageHandler((filters.TEXT | filters.CAPTION) & ~filters.COMMAND & filters.ChatType.GROUPS,
                                    on_message))
     app.job_queue.run_daily(weekly, time(REPORT_HOUR, 0, tzinfo=TZ), days=(REPORT_DAY,))
+    app.job_queue.run_daily(month_end, time(REPORT_HOUR, 5, tzinfo=TZ))
     app.run_polling()
 
 
