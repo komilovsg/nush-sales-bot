@@ -7,8 +7,8 @@ import urllib.request
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 # .env рядом с bot.py (BOT_TOKEN=...), без лишних библиотек
 _env = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
@@ -229,9 +229,58 @@ async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "• «план 75» — ваш план на месяц\n"
         "• «продала», «продано 3», «#78 продала платье» — засчитаю продажу 👍\n\n"
         "Отметьте меня @ с вопросом — отвечу (с ИИ — своими словами, без — пришлю отчёт).\n\n"
+        "/knopki — кнопки «➕ Продажа», «📊 Отчёт» (закреплю в группе)\n"
         "/otchet — отчёт сейчас\n/otmena — отменить свою последнюю продажу\n"
         f"/setkey — ключ ИИ (в личке, админ). ИИ сейчас {ai}.\n\n"
         "Отчёт приходит сам раз в неделю.")
+
+
+BUTTONS = InlineKeyboardMarkup([
+    [InlineKeyboardButton("➕ Продажа", callback_data="sale"),
+     InlineKeyboardButton("📊 Отчёт", callback_data="report")],
+    [InlineKeyboardButton("↩️ Отменить мою последнюю", callback_data="undo")],
+])
+
+
+async def cmd_buttons(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    m = await update.message.reply_text("Быстрые кнопки 👇 Продажа засчитывается тому, кто нажал.",
+                                        reply_markup=BUTTONS)
+    try:
+        await m.pin(disable_notification=True)
+    except Exception:
+        pass  # нет права закреплять — кнопки всё равно работают
+
+
+async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q, u, chat_id = update.callback_query, update.effective_user, update.effective_chat.id
+    if q.data == "sale":
+        db.execute("INSERT INTO sales VALUES (?,?,?,?,?,?,?)",
+                   (chat_id, u.id, u.first_name, 1, None, now().isoformat(), None))
+        db.commit()
+        mine = db.execute("SELECT COALESCE(SUM(qty),0) FROM sales WHERE chat_id=? AND user_id=? AND ts>=?",
+                          (chat_id, u.id, now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+                           .isoformat())).fetchone()[0]
+        await q.answer(f"✅ {u.first_name}, +1! За месяц: {mine}")
+    elif q.data == "undo":
+        row = db.execute("SELECT rowid FROM sales WHERE chat_id=? AND user_id=? ORDER BY rowid DESC LIMIT 1",
+                         (chat_id, u.id)).fetchone()
+        if row:
+            db.execute("DELETE FROM sales WHERE rowid=?", row)
+            db.commit()
+        await q.answer("↩️ Отменено" if row else "Нечего отменять")
+    else:
+        await q.answer()
+        await ctx.bot.send_message(chat_id, build_report(chat_id))
+
+
+async def set_menu(app):
+    await app.bot.set_my_commands([
+        BotCommand("knopki", "кнопки: продажа, отчёт, отмена"),
+        BotCommand("otchet", "отчёт за месяц"),
+        BotCommand("otmena", "отменить мою последнюю продажу"),
+        BotCommand("backup", "копия базы владельцу"),
+        BotCommand("help", "как пользоваться"),
+    ])
 
 
 async def weekly(ctx: ContextTypes.DEFAULT_TYPE):
@@ -264,12 +313,14 @@ async def cmd_backup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 def main():
     asyncio.set_event_loop(asyncio.new_event_loop())  # Python 3.14+ сам loop не создаёт
-    app = Application.builder().token(TOKEN).build()
+    app = Application.builder().token(TOKEN).post_init(set_menu).build()
     app.add_handler(CommandHandler(["start", "help"], cmd_help))
     app.add_handler(CommandHandler(["otchet", "report"], cmd_report))
     app.add_handler(CommandHandler("otmena", cmd_undo))
     app.add_handler(CommandHandler("setkey", cmd_setkey))
     app.add_handler(CommandHandler("backup", cmd_backup))
+    app.add_handler(CommandHandler("knopki", cmd_buttons))
+    app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler((filters.TEXT | filters.CAPTION) & ~filters.COMMAND & filters.ChatType.GROUPS,
                                    on_message))
     app.job_queue.run_daily(weekly, time(REPORT_HOUR, 0, tzinfo=TZ), days=(REPORT_DAY,))
